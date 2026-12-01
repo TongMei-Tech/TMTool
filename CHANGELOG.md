@@ -4,6 +4,14 @@
 
 各程序内部完整变更记录见 `TMToolMan.py` / `BlackCircleRemover.py` 文件头部 `CHANGELOG`（本文件为仓库级汇总）。
 
+## TMToolMan v3.68（2026-11-18）
+
+修复表格转 JPG 单页排版位置（用户反馈：内容过于集中到文件中间，应顶部留白符合 A4 标准）：
+
+- 原单页（single_page）时 `save_page(top_align=False)` 垂直居中，内容悬在页面中间、上下留白不均。
+- 改为单页也顶部对齐（`top_align=True`），`offset_y = margin_px`（顶部留 20mm 标准边距），水平仍居中。
+- 验证：输出 2480×3508 @ 300DPI，顶部留白 236px（=20mm），中间列首个非白像素 y=236 恰在边距之后。
+
 ## TMToolMan v3.67（2026-11-18）
 
 修复表格转 JPG 方向判断（用户反馈：样例 `J380-ZY·SJ·2022-Y-0269.xlsx` 7 列 17 行，应纵向 A4 却转成横向）：

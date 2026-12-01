@@ -12,9 +12,16 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.67"
+VERSION = "3.68"
 
 CHANGELOG = [
+    {
+        "version": "3.68",
+        "date": "2026-11-18",
+        "changes": [
+            "修复表格转JPG单页排版位置(用户反馈：内容过于集中到文件中间, 应顶部留白符合A4标准)：原单页(single_page)时save_page(top_align=False)垂直居中, 导致内容悬在页面中间、上下留白不均。改为单页也顶部对齐(top_align=True), offset_y=margin_px(顶部留20mm标准边距), 水平仍居中。验证：输出2480x3508@300DPI, 顶部留白236px(=20mm), 中间列首个非白像素y=236恰在边距之后",
+        ],
+    },
     {
         "version": "3.67",
         "date": "2026-11-18",
@@ -10693,9 +10700,10 @@ class XlsxToJpgWorker(QThread):
             output_files = []
             base_noext = os.path.splitext(output_path)[0]
             if single_page:
-                # 一页可容纳：居中放置，文件名同样追加起始编码序号
+                # v3.68: 一页可容纳时顶部对齐(顶部留20mm标准边距), 原为垂直居中
+                # (用户反馈内容过于集中到中间, 应顶部留白符合A4排版)
                 single_path = f"{base_noext}-{self.start_num:04d}.jpg"
-                save_page(render_page(1, max_row), single_path, top_align=False)
+                save_page(render_page(1, max_row), single_path, top_align=True)
                 output_files.append(single_path)
             else:
                 # 超过一页：按内容区高度贪心分组行进行分页
