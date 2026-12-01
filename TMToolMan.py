@@ -12,9 +12,16 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.65"
+VERSION = "3.66"
 
 CHANGELOG = [
+    {
+        "version": "3.66",
+        "date": "2026-11-18",
+        "changes": [
+            "修复JPG转双层PDF输出目录结构(用户反馈)：选JPG目录如 D:\\temp\\文书\\办公室 其下有一层子目录(如 J380-WS·2023·Y·BGS-0001)时, 旧逻辑(rel去掉最后一级)把PDF平铺到PDF根, 未建同名子目录。改为镜像源目录子目录层级——含JPG的子目录在输出目录下建同名子目录、PDF放其内(一层: PDF\\A\\A.pdf; 两层: PDF\\A\\B.pdf), 多选与普通模式行为统一",
+        ],
+    },
     {
         "version": "3.65",
         "date": "2026-11-18",
@@ -7024,16 +7031,12 @@ class JpgToPdfWorker(QThread):
         ofd_filename = ""
         
         try:
-            # 输出结构: 输出目录/父目录名/子目录名.pdf —— PDF/OFD生成在
-            # 与源子目录同名的「上一级」目录下, 不再建同名子目录。
-            # 例: 源 D:\扫描\J380-ZY·2021-Y-FGC-0001\J380-0001\*.jpg
-            #     → 输出 PDF目录\J380-ZY·2021-Y-FGC-0001\J380-0001.pdf
-            # (rel的父目录 = 源子目录相对源根路径去掉最后一级)
-            # v3.57: 多选子目录模式下, PDF按所选子目录的层级生成——
-            # 所选子目录直接含图时也归入该子目录名下(而非平铺到PDF根):
-            #   源 父\A\*.jpg           → PDF\A\A.pdf
-            #   源 父\A\B\*.jpg         → PDF\A\B.pdf
-            # 全量处理(未多选)行为不变: rel去掉最后一级(一层子目录平铺到PDF根)。
+            # v3.66: 输出结构改为镜像源目录的子目录层级——
+            # 含JPG的子目录在输出目录下建同名子目录, PDF放其内:
+            #   源 父\A\*.jpg     → PDF\A\A.pdf   (一层: 建A子目录, 内含A.pdf)
+            #   源 父\A\B\*.jpg   → PDF\A\B.pdf   (两层: 建A子目录, 内含B.pdf)
+            # (旧v3.57前逻辑为「rel去掉最后一级、一层子目录平铺到PDF根」,
+            #  用户反馈一层子目录也应建同名子目录故统一; 多选与普通模式行为一致)
             out_subdir = self.output_dir
             src_root = getattr(self, 'directory_path', None)
             if src_root and jpg_files:
@@ -7041,11 +7044,8 @@ class JpgToPdfWorker(QThread):
                     src_dir = os.path.dirname(jpg_files[0])
                     rel = os.path.relpath(src_dir, src_root)
                     if rel and rel != '.':
-                        if getattr(self, 'selected_subdirs', None):
-                            # 多选: 用rel的全部上级; 一层(rel无上级)则用rel自身
-                            parent_rel = os.path.dirname(rel) or rel
-                        else:
-                            parent_rel = os.path.dirname(rel)
+                        # 一层(rel无上级)用rel自身建同名子目录
+                        parent_rel = os.path.dirname(rel) or rel
                         if parent_rel:
                             out_subdir = os.path.join(self.output_dir, parent_rel)
                 except Exception:
