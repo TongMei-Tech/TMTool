@@ -12,9 +12,16 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.66"
+VERSION = "3.67"
 
 CHANGELOG = [
+    {
+        "version": "3.67",
+        "date": "2026-11-18",
+        "changes": [
+            "修复表格转JPG方向判断(用户反馈：样例 J380-ZY·SJ·2022-Y-0269.xlsx 7列17行, 应纵向A4却转成横向)：①方向选择旧逻辑「表格宽>高即横向」对7列窄表误判——实测该表宽6.76英寸仅比纵向A4内容宽6.69英寸多1.8mm, 却被判横向。改为默认纵向, 仅当表格过宽(纵向需缩小到不足一半、字过小)时才横向(阈值=纵向内容宽×2); ②单页判断旧逻辑「严格≤内容区」导致表宽略超纵向内容宽即分页, 改为允许轻微缩放(缩放到0.8倍以内仍算单页, 缩放适配)。验证: 用户样例→纵向单页缩放0.99; 宽表(20列)→横向分页; 竖表(5列50行)→纵向单页",
+        ],
+    },
     {
         "version": "3.66",
         "date": "2026-11-18",
@@ -10414,19 +10421,27 @@ class XlsxToJpgWorker(QThread):
             table_w_inch = sum(col_widths) * 7.0 / 96.0
             table_h_inch = sum(row_heights) / 72.0
 
-            # 按表格宽高比选择 A4 方向（210x297mm）
-            if table_w_inch > table_h_inch:
-                page_w_mm, page_h_mm = 297, 210   # 横向
-            else:
-                page_w_mm, page_h_mm = 210, 297   # 纵向
             margin_mm = 20.0  # 标准页边距
-
             mm_per_inch = 25.4
+            # v3.67: 方向选择——默认纵向(档案目录类表格通常纵向排版)。
+            # 旧逻辑「宽>高就横向」对 7 列左右的窄表误判(表宽 6.76 英寸仅比
+            # 纵向内容宽 6.69 英寸多 1.8mm, 却判成横向)。改为仅当表格过宽
+            # (纵向需缩小到不足一半、字会过小)时才横向。
+            portrait_content_w_inch = (210 - margin_mm * 2) / mm_per_inch
+            if table_w_inch <= portrait_content_w_inch * 2.0:
+                page_w_mm, page_h_mm = 210, 297   # 纵向
+            else:
+                page_w_mm, page_h_mm = 297, 210   # 横向
+
             content_w_inch = (page_w_mm - margin_mm * 2) / mm_per_inch
             content_h_inch = (page_h_mm - margin_mm * 2) / mm_per_inch
 
-            # 自然尺寸能否容纳在一页内，超出则按行分页
-            single_page = (table_w_inch <= content_w_inch and table_h_inch <= content_h_inch)
+            # v3.67: 单页判断允许轻微缩放(宽/高略超内容区时缩放适配, 而非立即分页;
+            # 缩放到 0.8 倍以内仍算单页, 字清晰)。旧逻辑「严格 <= 内容区」导致
+            # 表宽略超纵向内容宽即分页。
+            _sw = content_w_inch / max(table_w_inch, 0.1)
+            _sh = content_h_inch / max(table_h_inch, 0.1)
+            single_page = (_sw >= 0.8 and _sh >= 0.8)
             if single_page:
                 # 单页：等比缩放适配内容区（放大上限 2 倍，避免小表格过度放大发虚）
                 scale = min(content_w_inch / max(table_w_inch, 0.1),
