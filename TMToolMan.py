@@ -12,9 +12,16 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.68"
+VERSION = "3.69"
 
 CHANGELOG = [
+    {
+        "version": "3.69",
+        "date": "2026-11-18",
+        "changes": [
+            "JPG转双层PDF新增「分件方式」复选框(用户需求)：与「同时生成OFD文件」同一行, 缺省勾选。勾选(默认)=使用3.66前的PDF目录生成方式(rel去掉最后一级, 一层子目录平铺到PDF根); 不勾选=使用3.66的镜像子目录层级(一层子目录建同名子目录)。JpgToPdfWorker新增fenjian_mode参数(默认True), process_single_directory按该标志切换输出目录逻辑。验证: 勾选一层→平铺PDF根, 不勾选一层→建同名子目录; 两层两者一致(建中间层)",
+        ],
+    },
     {
         "version": "3.68",
         "date": "2026-11-18",
@@ -6272,13 +6279,14 @@ class JpgToPdfWorker(QThread):
     
     def __init__(self, directory_path, output_dir=None, max_workers=4, resolution=100.0,
                  generate_ofd=False, gpu_render=False, use_gpu_ocr=False,
-                 selected_subdirs=None, parent=None):
+                 selected_subdirs=None, fenjian_mode=True, parent=None):
         super().__init__(parent)
         self.directory_path = directory_path
         self.output_dir = output_dir if output_dir else directory_path
         self.max_workers = max_workers
         self.resolution = resolution
         self.selected_subdirs = selected_subdirs  # v3.54: 勾选的子目录名(None=全部)
+        self.fenjian_mode = fenjian_mode  # v3.69: True=旧目录结构(平铺), False=镜像层级
         self.generate_ofd = generate_ofd  # 是否同时生成OFD文件
         self.gpu_render = gpu_render      # GPU渲染: 图像加速路径(MKL-DNN+无损直传)
         self.use_gpu_ocr = use_gpu_ocr    # OCR用GPU推理(不可用自动回退CPU)
@@ -7058,8 +7066,12 @@ class JpgToPdfWorker(QThread):
                     src_dir = os.path.dirname(jpg_files[0])
                     rel = os.path.relpath(src_dir, src_root)
                     if rel and rel != '.':
-                        # 一层(rel无上级)用rel自身建同名子目录
-                        parent_rel = os.path.dirname(rel) or rel
+                        # v3.69: 分件方式(默认勾选)=旧结构(rel去掉最后一级, 一层子目录
+                        # 平铺到PDF根); 不勾选=v3.66镜像层级(一层子目录建同名子目录)
+                        if getattr(self, 'fenjian_mode', True):
+                            parent_rel = os.path.dirname(rel)
+                        else:
+                            parent_rel = os.path.dirname(rel) or rel
                         if parent_rel:
                             out_subdir = os.path.join(self.output_dir, parent_rel)
                 except Exception:
@@ -7297,6 +7309,14 @@ class JpgToPdfPage(FunctionPage):
         self.generate_ofd_check = QCheckBox("同时生成OFD文件")
         self.generate_ofd_check.setChecked(True)  # 默认选中
 
+        # v3.69: 分件方式(默认勾选)——勾选=旧目录结构(一层子目录平铺到PDF根,
+        # 3.66前行为); 不勾选=v3.66镜像子目录层级(一层子目录建同名子目录)
+        self.fenjian_check = QCheckBox("分件方式")
+        self.fenjian_check.setChecked(True)
+        self.fenjian_check.setToolTip(
+            "勾选: PDF平铺到输出目录(一层子目录不建同名子目录, 3.66前行为);\n"
+            "不勾选: PDF按子目录层级生成(一层子目录建同名子目录, 3.66行为)")
+
         # GPU渲染: 图像处理走加速路径(MKL-DNN指令集加速+无损图像直传), 缺省不选
         self.gpu_render_check = QCheckBox("使用GPU渲染(图像加速处理)")
         self.gpu_render_check.setChecked(False)
@@ -7315,7 +7335,12 @@ class JpgToPdfPage(FunctionPage):
         form.addRow("输出目录:", h2)
         form.addRow("线程数:", self.thread_spin)
         form.addRow("PDF DPI:", self.dpi_spin)
-        form.addRow("选项:", self.generate_ofd_check)
+        # v3.69: 「分件方式」与「同时生成OFD文件」同一行
+        options_row = QHBoxLayout()
+        options_row.addWidget(self.generate_ofd_check)
+        options_row.addWidget(self.fenjian_check)
+        options_row.addStretch()
+        form.addRow("选项:", options_row)
         form.addRow("渲染:", self.gpu_render_check)
         form.addRow("OCR:", self.gpu_ocr_check)
         group.setLayout(form)
@@ -7533,7 +7558,8 @@ class JpgToPdfPage(FunctionPage):
             generate_ofd=generate_ofd,
             gpu_render=self.gpu_render_check.isChecked(),
             use_gpu_ocr=self.gpu_ocr_check.isChecked(),
-            selected_subdirs=getattr(self, '_selected_subdirs', None)
+            selected_subdirs=getattr(self, '_selected_subdirs', None),
+            fenjian_mode=self.fenjian_check.isChecked()
         )
         
         self.worker.log_signal.connect(self.log)
