@@ -12,9 +12,16 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.69"
+VERSION = "3.70"
 
 CHANGELOG = [
+    {
+        "version": "3.70",
+        "date": "2026-11-18",
+        "changes": [
+            "修复表格转JPG文字大小不一(用户反馈：样例 J380-ZY·SJ·2022-Y-0271.xlsx 序号7行「刘红旗 丁德明」上下排列文字过小)：根因是该单元格值为「刘红旗\\n丁德明」(两行), 但该行行高未显式设置(openpyxl读到None), 渲染时按默认15磅行高、两行11号字(约27.5磅)装不下, 触发字号缩小逻辑一路缩到6号→文字过小且与其他单元格字号不一。修复：行高未显式设置时按内容估算自动行高(Excel默认自动行高)——按该行各单元格换行符数(\\n+1)取最大行数, 行高=max(15, 行数×14.5磅)。验证: 该行行高由15→29磅, 两行11号字不再缩小",
+        ],
+    },
     {
         "version": "3.69",
         "date": "2026-11-18",
@@ -10447,7 +10454,15 @@ class XlsxToJpgWorker(QThread):
                 if dim and dim.height:
                     row_heights.append(dim.height)
                 else:
-                    row_heights.append(15)
+                    # v3.70: 行高未显式设置时按内容估算自动行高(Excel默认自动行高),
+                    # 避免多行文字(如「刘红旗\n丁德明」两行)因默认15磅装不下两行
+                    # 11号字而触发字号缩小到6, 导致文字过小、大小不一
+                    _max_lines = 1
+                    for _c in range(1, max_col + 1):
+                        _v = ws.cell(row=row_idx, column=_c).value
+                        if _v is not None:
+                            _max_lines = max(_max_lines, str(_v).count('\n') + 1)
+                    row_heights.append(max(15, _max_lines * 14.5))
 
             # ---- A4 排版：计算表格自然尺寸与页面参数 ----
             # Excel 列宽单位：1字符 ≈ 7像素 @ 96DPI；行高单位：磅（1磅 = 1/72 英寸）
