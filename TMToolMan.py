@@ -12,9 +12,16 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.70"
+VERSION = "3.71"
 
 CHANGELOG = [
+    {
+        "version": "3.71",
+        "date": "2026-12-04",
+        "changes": [
+            "修复表格转JPG行高未显式设置时行间距过小(用户反馈：样例 J380-ZY·SJ·2022-Y-0271.xlsx 「第二单元」等节标题行间距过小, 不符合表格文件标准)：根因是这些行在Excel中未显式设置行高, 本应按表格文件 sheetFormatPr 的整表默认行高(defaultRowHeight)显示, 本例 defaultRowHeight=45磅; 但渲染代码此前对未设行高的行硬编码15磅(或仅按内容估算), 导致「第二单元/第三单元/第四单元」等节标题行间距过小。修复：行高未显式设置时优先采用表格文件默认行高(defaultRowHeight), 无默认行高时才回退按内容估算, 行高=max(defaultRowHeight, 行数×14.5磅)。验证: 本例6个未设行高的行(第二/三/四单元节标题行、两个数据行、一个空行)均由15磅→45磅, 与Excel显示一致, 表格仍为纵向单页",
+        ],
+    },
     {
         "version": "3.70",
         "date": "2026-11-18",
@@ -10447,22 +10454,34 @@ class XlsxToJpgWorker(QThread):
                 else:
                     col_widths.append(8.43)
 
-            # 读取行高（磅，默认15）
+            # 读取行高（磅）
+            # 表格文件可通过 sheetFormatPr 设置整表默认行高(defaultRowHeight),
+            # 未显式设置行高的行在 Excel 中按此默认行高显示。例如本文件
+            # defaultRowHeight=45 磅,「第二单元」等节标题行与空行均应为 45 磅;
+            # 此前硬编码 15 磅, 导致这些行间距过小、不符合表格文件标准。
+            _default_rh = 15.0
+            try:
+                _sf = ws.sheet_format
+                if _sf is not None and getattr(_sf, 'defaultRowHeight', None):
+                    _default_rh = float(_sf.defaultRowHeight)
+            except Exception:
+                pass
+
             row_heights = []
             for row_idx in range(1, max_row + 1):
                 dim = ws.row_dimensions.get(row_idx)
                 if dim and dim.height:
                     row_heights.append(dim.height)
                 else:
-                    # v3.70: 行高未显式设置时按内容估算自动行高(Excel默认自动行高),
-                    # 避免多行文字(如「刘红旗\n丁德明」两行)因默认15磅装不下两行
-                    # 11号字而触发字号缩小到6, 导致文字过小、大小不一
+                    # v3.70: 行高未显式设置时优先用表格文件默认行高(defaultRowHeight),
+                    # 否则按内容估算自动行高; 避免多行文字(如「刘红旗\n丁德明」两行)
+                    # 因行高装不下而触发字号缩小到6, 导致文字过小、大小不一
                     _max_lines = 1
                     for _c in range(1, max_col + 1):
                         _v = ws.cell(row=row_idx, column=_c).value
                         if _v is not None:
                             _max_lines = max(_max_lines, str(_v).count('\n') + 1)
-                    row_heights.append(max(15, _max_lines * 14.5))
+                    row_heights.append(max(_default_rh, _max_lines * 14.5))
 
             # ---- A4 排版：计算表格自然尺寸与页面参数 ----
             # Excel 列宽单位：1字符 ≈ 7像素 @ 96DPI；行高单位：磅（1磅 = 1/72 英寸）
@@ -11152,7 +11171,7 @@ class MainWindow(QMainWindow):
         # 无边框窗口(HomeAplication 风格); 初始尺寸1354x851(实测定位),
         # 各功能页控件在该尺寸下无需拖动滚动条即可完整可见
         self.setWindowFlags(Qt.FramelessWindowHint)
-        self.resize(1600, 900)
+        self.resize(1900, 1220)
         self.setMinimumSize(1000, 640)
         self.setStyleSheet(TechStyle.QSS)
 
