@@ -9,10 +9,19 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.4"
+VERSION = "3.5"
 
 CHANGELOG = [
     # 新版本记录追加在此列表头部(最新在前)
+    {
+        "version": "3.5",
+        "date": "2026-12-07",
+        "changes": [
+            "新增去长竖线：扫描件右侧贯穿页面大半高度的竖向扫描线/折痕线(浅灰、随页面倾斜±2°内)消除。逐列统计因线倾斜1°横移50+列且灰度60-250够不着去黑边暗阈值而漏检，改用多角度剪切投影定位(暗像素列坐标按 tan(θ)*(y-H/2) 平移后 bincount 找>50%页高峰值列)；擦除时沿线走向逐行用线两侧亮像素中位数填充，文字行(窗口内<100像素>15)只擦浅灰线像素保护深墨迹。032.jpg实测三条84%页高竖线全部定位擦除，纯文字区暗像素变化-0.20%(含加深补偿)无文字误伤",
+            "新增去成对装订孔：与项目装订孔模板(装订孔.png)样式一致的竖向成对小孔消除。模板为双孔结构(孔直径约9px、间距约54px)，某批扫描件孔径缩小到半径9-11px时现有检测的大候选绝对阈值(max(最大直径*5%,12)=14px)把整列丢弃而漏检；新增左侧边带连通域成对补检(尺寸8-60px+实心度>=0.5+核心暗度<60+环带干净+成对几何:水平偏移<=40px/竖向间距60-300px/直径比0.6-1.6)，以成对结构为核心判据避免误伤孤立暗点/文字块。032.jpg实测两对四孔全部检出并填白",
+            "两项新功能在GUI各增默认开启的开关(去长竖线/去成对装订孔)，批处理日志与完成统计同步新增对应计数",
+        ],
+    },
     {
         "version": "3.4",
         "date": "2026-09-02",
@@ -798,7 +807,7 @@ class CircleDetectionWorker(QThread):
     finished_signal = Signal(bool, str)
     file_done_signal = Signal(str)  # 单个文件处理完成后发射其输出路径
 
-    def __init__(self, input_dir, output_dir, max_diameter_mm=25, margin_mm=40, deskew=False, remove_border=True, thread_count=4, edge_cover=False, edge_margin_mm=2.0, dpi=300, auto_darken=True, remove_shadow=True, parent=None):
+    def __init__(self, input_dir, output_dir, max_diameter_mm=25, margin_mm=40, deskew=False, remove_border=True, thread_count=4, edge_cover=False, edge_margin_mm=2.0, dpi=300, auto_darken=True, remove_shadow=True, remove_vertical_lines=True, remove_paired_holes=True, parent=None):
         super().__init__(parent)
         self.input_dir = input_dir
         self.output_dir = output_dir
@@ -811,6 +820,8 @@ class CircleDetectionWorker(QThread):
         self.edge_margin_mm = edge_margin_mm
         self.auto_darken = auto_darken
         self.remove_shadow = remove_shadow
+        self.remove_vertical_lines = remove_vertical_lines
+        self.remove_paired_holes = remove_paired_holes
         self.is_stopped = False
         self.dpi_assumption = dpi
         self.max_diameter_pixels = int(self.max_diameter_mm * self.dpi_assumption / 25.4)
@@ -850,6 +861,10 @@ class CircleDetectionWorker(QThread):
             hole_count_total = [0]
             shadow_file_count = [0]
             shadow_count_total = [0]
+            vline_file_count = [0]
+            vline_count_total = [0]
+            paired_file_count = [0]
+            paired_count_total = [0]
             lock = threading.Lock()
 
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -868,7 +883,7 @@ class CircleDetectionWorker(QThread):
             wlog("OpenCV: " + ("可用" if HAS_CV2 else "不可用(降级为纯Python模式，速度较慢)"))
             wlog(f"输入目录: {self.input_dir}")
             wlog(f"输出目录: {self.output_dir}")
-            wlog(f"圆圈最大直径: {self.max_diameter_mm}mm；纠偏: {'开启' if self.deskew else '关闭'}；去孔影: {'开启' if self.remove_shadow else '关闭'}；自动加深: {'开启' if self.auto_darken else '关闭'}；线程数: {self.thread_count}")
+            wlog(f"圆圈最大直径: {self.max_diameter_mm}mm；纠偏: {'开启' if self.deskew else '关闭'}；去孔影: {'开启' if self.remove_shadow else '关闭'}；去长竖线: {'开启' if self.remove_vertical_lines else '关闭'}；去成对装订孔: {'开启' if self.remove_paired_holes else '关闭'}；自动加深: {'开启' if self.auto_darken else '关闭'}；线程数: {self.thread_count}")
             wlog("=" * 70)
 
             # 预分配输出路径：输出保持输入目录结构(相对输入目录)，每个输入子目录在
@@ -911,6 +926,14 @@ class CircleDetectionWorker(QThread):
                     shadow_count_total[0] += shadows
                     if shadows > 0:
                         shadow_file_count[0] += 1
+                    vlines = result.get('vertical_lines_removed', 0) or 0
+                    vline_count_total[0] += vlines
+                    if vlines > 0:
+                        vline_file_count[0] += 1
+                    paired = result.get('paired_holes_found', 0) or 0
+                    paired_count_total[0] += paired
+                    if paired > 0:
+                        paired_file_count[0] += 1
                     da = result.get('deskew_angle', 0.0) or 0.0
                     if da:
                         deskew_count[0] += 1
@@ -923,6 +946,10 @@ class CircleDetectionWorker(QThread):
                         if self.deskew:
                             parts.append(f"纠偏{da}°" if da else "无需纠偏")
                         parts.append(f"装订孔{holes}个" if holes else "无装订孔")
+                        if self.remove_vertical_lines:
+                            parts.append(f"竖线擦除{vlines}条" if vlines else "无长竖线")
+                        if self.remove_paired_holes:
+                            parts.append(f"成对孔补检{paired}个" if paired else "无成对孔")
                         if self.remove_shadow and shadows:
                             parts.append(f"孔影残留{shadows}处")
                         if self.auto_darken:
@@ -931,6 +958,10 @@ class CircleDetectionWorker(QThread):
                     else:
                         self.log_signal.emit(f"✗ {os.path.basename(jpg_path)} - 失败 {result.get('error_msg', '')}")
                     wlog(f"  装订孔: {'检测并填充 %d 个' % holes if holes else '未检测到'}")
+                    if self.remove_vertical_lines:
+                        wlog(f"  长竖线: {'擦除 %d 条' % vlines if vlines else '未检测到'}")
+                    if self.remove_paired_holes:
+                        wlog(f"  成对装订孔: {'补检并填充 %d 个' % paired if paired else '未检测到'}")
                     if self.remove_shadow:
                         wlog(f"  孔影残留: {'清除 %d 处' % shadows if shadows else '无'}")
                     if self.deskew:
@@ -964,6 +995,10 @@ class CircleDetectionWorker(QThread):
             wlog(f"去装订孔: {holed_file_count[0]} 个文件，共 {hole_count_total[0]} 个孔")
             if self.remove_shadow:
                 wlog(f"去孔影残留: {shadow_file_count[0]} 个文件，共 {shadow_count_total[0]} 处")
+            if self.remove_vertical_lines:
+                wlog(f"去长竖线: {vline_file_count[0]} 个文件，共 {vline_count_total[0]} 条")
+            if self.remove_paired_holes:
+                wlog(f"去成对装订孔: {paired_file_count[0]} 个文件，共 {paired_count_total[0]} 个")
             wlog(f"纠偏: {deskew_count[0]} 个文件")
             wlog(f"加深: {darken_count[0]} 个文件")
             # 终结输出核对：每个已提交的输入都必须有非空输出落盘。任何环节(线程异常、
@@ -1029,9 +1064,11 @@ class CircleDetectionWorker(QThread):
                 else:
                     msg = (f"处理完成！共 {processed[0]} 个文件，成功 {success_count}；"
                            f"去孔 {holed_file_count[0]} 文件/{hole_count_total[0]} 个；"
-                           + (f"去孔影 {shadow_count_total[0]} 处；" if self.remove_shadow else "") +
-                           f"纠偏 {deskew_count[0]} 个文件；"
-                           f"加深 {darken_count[0]} 个文件。日志: {os.path.basename(log_path)}")
+                           + (f"去孔影 {shadow_count_total[0]} 处；" if self.remove_shadow else "")
+                           + (f"去长竖线 {vline_count_total[0]} 条；" if self.remove_vertical_lines else "")
+                           + (f"去成对孔 {paired_count_total[0]} 个；" if self.remove_paired_holes else "")
+                           + f"纠偏 {deskew_count[0]} 个文件；"
+                           + f"加深 {darken_count[0]} 个文件。日志: {os.path.basename(log_path)}")
                     self.finished_signal.emit(True, msg)
             else:
                 self.finished_signal.emit(False, f"处理已停止。日志: {os.path.basename(log_path)}")
@@ -1104,6 +1141,16 @@ class CircleDetectionWorker(QThread):
             gray_full = _gray_u8(arr)
             mask_full = gray_full < 50  # 装订孔检测阈值(灰度<50=足够暗)
             circles_info = self.detect_edge_holes(mask_full, orig_w, orig_h, gray_full)
+            # 补充检测：与装订孔模板(项目目录 装订孔.png)样式一致的成对小孔。
+            # 模板为竖向排列的双孔结构(孔直径约9px、间距约54px)，某些扫描件中孔
+            # 缩小到半径不足现有「大候选」绝对阈值(14px)而被 detect_edge_holes
+            # 整列丢弃(实测032.jpg四孔半径9-11px全部漏检)。成对结构是模板的核心
+            # 形态特征，以其为判据补检，避免误伤孤立暗点/文字块。
+            paired_extra = 0
+            if self.remove_paired_holes:
+                extra = self.detect_paired_punch_holes(gray_full, orig_w, orig_h)
+                paired_extra = len(extra)
+                circles_info.extend(extra)
             # 带底色扫描图判定：整页底色非白(中位灰<235)的图(彩色底/米黄底档案纸)，
             # 其"底色与内容对比弱"，去黑边/色蕴/散点/竖带等清理环节的暗块阈值
             # (bg-60等)会把底色上的正常文字/表格误判清除(实测0006底色213被
@@ -1135,6 +1182,8 @@ class CircleDetectionWorker(QThread):
                     'dots_removed': dots_removed,
                     'shadows_removed': shadows_removed,
                     'tinted_page': True,
+                    'vertical_lines_removed': 0,
+                    'paired_holes_found': paired_extra,
                     'output_path': output_path,
                 }
 
@@ -1158,6 +1207,15 @@ class CircleDetectionWorker(QThread):
             if self.remove_border:
                 arr, gray_full, _br = self.remove_black_border(
                     arr, gray_full, local_std15=_lstd15 if _vb == 0 else None)
+
+            # --- 去右侧长竖线：贯穿页面大半高度的竖向扫描线/折痕线 ---
+            # 倾斜扫描件(约±2°内)的竖线随页面一起倾斜，逐列统计会被分散到几十列
+            # 而漏检，故用多角度剪切投影定位；浅灰线(灰度约60-250)够不着去黑边
+            # 的暗阈值，需在本环节单独按线像素擦除(032.jpg实测三条84%页高竖线)。
+            vertical_lines_removed = 0
+            if self.remove_vertical_lines:
+                arr, gray_full, vertical_lines_removed = self.remove_long_vertical_lines(
+                    arr, gray_full)
 
             # --- 印章保护区域前置缓存：孔影/散点两环节共用，避免重复全图连通域 ---
             seal_zones = None
@@ -1217,6 +1275,8 @@ class CircleDetectionWorker(QThread):
                 'shadows_removed': shadows_removed,
                 'deskew_angle': deskew_applied,
                 'darken_applied': darken_applied,
+                'vertical_lines_removed': vertical_lines_removed,
+                'paired_holes_found': paired_extra,
                 'output_path': output_path,
                 'preview_before': image_path,
                 'preview_after': output_path
@@ -1231,7 +1291,9 @@ class CircleDetectionWorker(QThread):
                 'circles_found': 0,
                 'shadows_removed': 0,
                 'deskew_angle': 0.0,
-                'darken_applied': False
+                'darken_applied': False,
+                'vertical_lines_removed': 0,
+                'paired_holes_found': 0
             }
 
     def detect_detection_boundaries(self, black_mask, img_width, img_height):
@@ -2126,6 +2188,232 @@ class CircleDetectionWorker(QThread):
         g_out = gray.copy()
         g_out[fill] = (bg[0] + bg[1] + bg[2]) // 3 if rgb else bg
         return out_arr, g_out, int(fill.sum()), None
+
+    # ==================== 右侧长竖线检测与擦除 ====================
+
+    def detect_long_vertical_lines(self, gray):
+        """
+        检测页面右侧贯穿大半页高的长竖线(扫描仪污渍线/折痕线/盖板压痕线)。
+
+        此类线特征(032.jpg实测)：线宽2-8px、高度>50%页高、灰度约60-250的浅灰线，
+        且随扫描页面一起倾斜(约±2°内)。逐列统计对倾斜无效(1°倾斜在3000px高度上
+        横移50+列，单列暗像素被稀释到仅几百而漏检)，故用多角度剪切投影：
+        对每个角度，把每行暗像素的列坐标按 tan(θ)*(y-H/2) 平移后累加直方图，
+        线沿 θ 方向笔直时投影集中出现 >50%H 的峰值列。
+
+        纯 numpy 实现，无 cv2 亦可用。返回 [(ang, cx, y0, y1, width), ...]，
+        坐标均为原图坐标；ang 为投影补偿角(线实际走向 x(y)=cx-tan(ang)*(y-H/2))。
+        """
+        H, W = gray.shape
+        if H < 800 or W < 600:
+            return []
+        page_bg = float(np.percentile(gray, 75))
+        if page_bg < 235:
+            return []  # 带底色图不做竖线清理(暗块阈值在底色上不可靠)
+        thr = min(250, int(page_bg) - 2)  # 线像素阈值：明显暗于纸面白
+        ys, xs = np.where(gray < thr)
+        if len(ys) < H:
+            return []
+        # 竖线只可能出现在右侧内容区外：限定扫描右半区域，避免左侧文字/表格列
+        # 的投影峰值干扰(同时省一半投影计算)
+        keep = xs > W * 0.55
+        ys, xs = ys[keep], xs[keep]
+        if len(ys) < H:
+            return []
+        cands = []
+        for ang in np.arange(-2.5, 2.501, 0.25):
+            tan_a = np.tan(np.radians(ang))
+            shifted = xs + np.round(tan_a * (ys - H / 2)).astype(np.int64)
+            shifted = np.clip(shifted, 0, W - 1)
+            proj = np.bincount(shifted, minlength=W)
+            cidx = np.flatnonzero(proj > H * 0.5)
+            groups = []
+            for c in cidx:
+                if groups and c - groups[-1][-1] <= 20:
+                    groups[-1].append(c)
+                else:
+                    groups.append([c])
+            for gp in groups:
+                w = len(gp)
+                if 2 <= w <= 30:  # 线宽2-30px(超宽的是文字列投影，不是线)
+                    cands.append((ang, int(gp[0]), int(gp[-1]), int(proj[gp].max())))
+        if not cands:
+            return []
+        # 峰值优先跨角度去重：同一线在多个角度都有峰值，保留最强角度
+        cands.sort(key=lambda r: -r[3])
+        kept = []
+        for ang, c0, c1, peak in cands:
+            cx = (c0 + c1) // 2
+            if any(abs(k[1] - cx) < 40 for k in kept):
+                continue
+            kept.append((ang, cx, c1 - c0 + 1, peak))
+        kept.sort(key=lambda r: r[1])
+        # 精化：沿线的实际走向逐行取线宽内最小值，验证纵向连续且占比>=50%H
+        lines = []
+        for ang, cx, w, peak in kept:
+            tan_a = np.tan(np.radians(ang))
+            xs_line = np.clip(np.round(cx - tan_a * (np.arange(H) - H / 2)).astype(int), 0, W - 1)
+            half = max(2, w // 2 + 1)
+            x0s = np.clip(xs_line - half, 0, W - 1)
+            x1s = np.clip(xs_line + half + 1, 1, W)
+            rowmin = np.fromiter(
+                (gray[y, x0s[y]:x1s[y]].min() for y in range(H)),
+                dtype=np.int32, count=H)
+            dark = rowmin < thr
+            idx = np.flatnonzero(dark)
+            if len(idx) == 0:
+                continue
+            runs = []
+            s = p = idx[0]
+            for i in idx[1:]:
+                if i - p <= 8:
+                    p = i
+                else:
+                    runs.append((s, p)); s = p = i
+            runs.append((s, p))
+            for y0, y1 in runs:
+                if y1 - y0 >= H * 0.5:
+                    lines.append((float(ang), int(cx), int(y0), int(y1), w))
+        return lines
+
+    def remove_long_vertical_lines(self, arr, gray):
+        """
+        擦除右侧长竖线：沿线的实际走向逐行用线两侧背景色填充线像素。
+
+        安全(032.jpg实测)：
+          1. 文字行保护——线穿过文字行时(线两侧窗口内深墨迹>15像素)，只擦除
+             浅灰线像素(>=100)，深色笔画(<100)不动；空白行则整段线全擦除
+             (含线的深核心)，确保文字完整且线上无残留；
+          2. 填充色取该行线两侧25px窗口内亮像素(>200)的中位数，白底填白、
+             浅灰扫描带内填对应带色，融入周边背景；
+          3. 仅改动线像素(gray<thr)，其余像素逐位不变。
+        纯 numpy 实现，无 cv2 亦可用。输入/输出为管线传引用的 numpy 数组。
+        返回 (结果数组, 同步灰度数组, 擦除线数)。
+        """
+        lines = self.detect_long_vertical_lines(gray)
+        if not lines:
+            return arr, gray, 0
+        H, W = gray.shape
+        rgb = arr.ndim == 3
+        out = arr.copy()
+        g_out = gray.copy()
+        page_bg = float(np.percentile(gray, 75))
+        thr = min(250, int(page_bg) - 2)
+        for ang, cx, y0, y1, w in lines:
+            tan_a = math.tan(math.radians(ang))
+            half = max(2, w // 2 + 1) + 1
+            for y in range(y0, y1 + 1):
+                lx = int(round(cx - tan_a * (y - H / 2)))
+                x0, x1 = max(0, lx - half), min(W, lx + half + 1)
+                row_g = gray[y]
+                seg = row_g[x0:x1]
+                if not (seg < thr).any():
+                    continue
+                sx0, sx1 = max(0, x0 - 25), min(W, x1 + 25)
+                win = row_g[sx0:sx1]
+                bright = win > 200
+                if bright.sum() < 5:
+                    continue
+                # 文字行判定：线两侧窗口内深墨迹多 => 只擦浅灰线像素
+                if (win < 100).sum() > 15:
+                    fillm = (seg >= 100) & (seg < thr)
+                else:
+                    fillm = seg < thr
+                if not fillm.any():
+                    continue
+                if rgb:
+                    row_a = out[y]
+                    seg_a = row_a[x0:x1].copy()
+                    for ch in range(3):
+                        wch = row_a[sx0:sx1][bright, ch]
+                        seg_a[fillm, ch] = np.median(wch).astype(np.uint8)
+                    out[y, x0:x1] = seg_a
+                else:
+                    seg_a = out[y, x0:x1].copy()
+                    seg_a[fillm] = np.median(win[bright]).astype(np.uint8)
+                    out[y, x0:x1] = seg_a
+                g_out[y, x0:x1][fillm] = np.median(win[bright]).astype(np.uint8)
+        return out, g_out, len(lines)
+
+    def detect_paired_punch_holes(self, gray, img_w, img_h):
+        """
+        补充检测与装订孔模板(项目目录 装订孔.png)样式一致的成对小装订孔。
+
+        模板形态：竖向排列的双孔结构(单孔直径约9px、孔间距约54px)，实际扫描件
+        中按同比例缩放(032.jpg约2.6倍：孔直径约20px、间距约140px)。此类小孔半径
+        (9-11px)低于 detect_edge_holes 的「大候选」绝对阈值(14px)，会被成列
+        计数逻辑整列丢弃而漏检。这里以模板的核心形态特征——成对的实心暗孔——
+        为判据在左侧边带补检：
+          1. 暗连通块(gray<80)尺寸8-60px、实心度>=0.5、核心(±2px)灰度均值<60
+             (排除文字环形结构：其核心是亮的)；
+          2. 环带(1.3r~2.5r)内暗像素占比<=15%(孔贴近区是干净白纸；文字块
+             四周密布其它笔画被拒)；
+          3. 两个块中心水平偏移<=40px、竖向间距60-300px、直径比0.6-1.6 即为一对。
+        纯 numpy + cv2(连通域；无 cv2 时跳过补检，不降级为纯Python)。
+        返回 [(cx, cy, r), ...]；与 detect_edge_holes 相同格式，供 crop_circles 复用。
+        """
+        try:
+            import cv2
+        except Exception:
+            return []
+        mp = self.margin_pixels
+        if mp < 60 or mp > img_w // 2:
+            return []
+        band = gray[:, :mp]
+        mask = band < 80
+        if int(mask.sum()) < 100:
+            return []
+        n_cc, _, stats, _ = cv2.connectedComponentsWithStats(
+            mask.astype(np.uint8), connectivity=4)
+        blocks = []
+        for i in range(1, n_cc):
+            l, t, w2, h2, a = (int(stats[i, 0]), int(stats[i, 1]),
+                               int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4]))
+            d = max(w2, h2)
+            if not (8 <= d <= 60):
+                continue
+            if a / (w2 * h2) < 0.5:
+                continue
+            cx, cy = l + w2 // 2, t + h2 // 2
+            core = gray[max(0, cy - 2):cy + 3, max(0, cx - 2):cx + 3]
+            if core.size == 0 or float(core.mean()) >= 60:
+                continue
+            r = d // 2
+            x0, x1 = max(0, cx - int(2.5 * r)), min(img_w, cx + int(2.5 * r) + 1)
+            y0, y1 = max(0, cy - int(2.5 * r)), min(img_h, cy + int(2.5 * r) + 1)
+            sub = gray[y0:y1, x0:x1] < 80
+            yy, xx = np.mgrid[0:y1 - y0, 0:x1 - x0]
+            dist2 = (xx - (cx - x0)) ** 2 + (yy - (cy - y0)) ** 2
+            ring = (dist2 >= (1.3 * r) ** 2) & (dist2 <= (2.5 * r) ** 2)
+            if ring.sum() >= 20 and float(sub[ring].mean()) > 0.15:
+                continue
+            blocks.append((cx, cy, d))
+        if not blocks:
+            return []
+        # 找对：优先小间距配对，每块只入一对
+        pairs = []
+        for i in range(len(blocks)):
+            for j in range(i + 1, len(blocks)):
+                x1c, y1c, d1 = blocks[i]
+                x2c, y2c, d2 = blocks[j]
+                dy = abs(y2c - y1c)
+                if abs(x2c - x1c) > 40 or not (60 <= dy <= 300):
+                    continue
+                if not (0.6 <= d1 / d2 <= 1.6):
+                    continue
+                pairs.append((i, j, dy))
+        if not pairs:
+            return []
+        pairs.sort(key=lambda p: p[2])
+        holes = []
+        used = set()
+        for i, j, dy in pairs:
+            if i in used or j in used:
+                continue
+            used.add(i); used.add(j)
+            holes.append(blocks[i])
+            holes.append(blocks[j])
+        return [(int(cx), int(cy), int(d) // 2) for cx, cy, d in holes]
 
     # ==================== 空白区订书机孔散点清理 + 印章保护 ====================
 
@@ -3392,6 +3680,20 @@ class BlackCircleRemoverPage(QWidget):
                                      "启用后会在边距区内识别并用底色抹除这类痕迹，不影响正文。")
         form.addRow("去孔影:", self.shadow_check)
 
+        # 去长竖线选项(默认选中)
+        self.vline_check = QCheckBox("去长竖线（清除贯穿页面大半高度的竖向扫描线/折痕线）")
+        self.vline_check.setChecked(True)
+        self.vline_check.setToolTip("扫描件右侧常见的贯穿页面的长竖线(扫描仪CCD污点/纸张折痕)，"
+                                    "随页面倾斜而倾斜；启用后自动定位(可容±2°倾斜)并用底色抹除。")
+        form.addRow("去长竖线:", self.vline_check)
+
+        # 去成对装订孔选项(默认选中)
+        self.paired_check = QCheckBox("去成对装订孔（清除左侧与装订孔模板样式一致的成对小孔）")
+        self.paired_check.setChecked(True)
+        self.paired_check.setToolTip("与项目装订孔模板(装订孔.png)样式一致的竖向成对小孔，"
+                                     "孔径较小(约3mm)时普通检测可能漏检；启用后按成对结构补检填充。")
+        form.addRow("去成对装订孔:", self.paired_check)
+
         # DPI 设置
         self.dpi_spin = QSpinBox()
         self.dpi_spin.setRange(72, 1200)
@@ -3449,6 +3751,8 @@ class BlackCircleRemoverPage(QWidget):
             "• 仅在文字/竖线外侧区域检测黑色圆圈\n"
             "• 圆圈最大直径可配置（默认25mm/2.5cm）\n"
             "• 用与底色一致的颜色填充检测到的圆洞\n"
+            "• 去长竖线：清除贯穿页面大半高度的竖向扫描线/折痕线\n"
+            "• 去成对装订孔：清除与装订孔模板样式一致的成对小孔\n"
             "• 边缘覆盖：将文件四周边缘用底色覆盖\n"
             "• 右侧预览区可预览原图和处理后的效果\n"
             "• 支持鼠标滚轮缩放、拖拽查看"
@@ -3781,6 +4085,8 @@ class BlackCircleRemoverPage(QWidget):
         deskew = self.deskew_check.isChecked()
         remove_border = self.border_check.isChecked()
         remove_shadow = self.shadow_check.isChecked()
+        remove_vertical_lines = self.vline_check.isChecked()
+        remove_paired_holes = self.paired_check.isChecked()
         dpi = self.dpi_spin.value()
         edge_cover = self.edge_cover_check.isChecked()
         edge_margin = self.edge_margin_spin.value()
@@ -3793,6 +4099,8 @@ class BlackCircleRemoverPage(QWidget):
         self.log(f"纠偏: {'开启（自动检测，纯旋转不变形）' if deskew else '关闭'}")
         self.log(f"去黑边: {'开启' if remove_border else '关闭'}")
         self.log(f"去孔影: {'开启' if remove_shadow else '关闭'}")
+        self.log(f"去长竖线: {'开启' if remove_vertical_lines else '关闭'}")
+        self.log(f"去成对装订孔: {'开启' if remove_paired_holes else '关闭'}")
         self.log(f"边缘覆盖: {'开启' if edge_cover else '关闭'}")
         if edge_cover:
             self.log(f"边缘覆盖边距: {edge_margin}mm")
@@ -3808,7 +4116,9 @@ class BlackCircleRemoverPage(QWidget):
                                             thread_count=thread_count,
                                             edge_cover=edge_cover, edge_margin_mm=edge_margin,
                                             dpi=dpi, auto_darken=auto_darken,
-                                            remove_shadow=remove_shadow)
+                                            remove_shadow=remove_shadow,
+                                            remove_vertical_lines=remove_vertical_lines,
+                                            remove_paired_holes=remove_paired_holes)
         self.worker.log_signal.connect(self.log)
         self.worker.progress_signal.connect(self.update_progress)
         self.worker.result_signal.connect(self.display_results)
@@ -3847,12 +4157,16 @@ class BlackCircleRemoverPage(QWidget):
 
         success_count = sum(1 for r in results if r['success'])
         circles_total = sum(r['circles_found'] for r in results)
+        vlines_total = sum(r.get('vertical_lines_removed', 0) or 0 for r in results)
+        paired_total = sum(r.get('paired_holes_found', 0) or 0 for r in results)
 
         self.log(f"\n处理统计：")
         self.log(f"  总文件数: {len(results)}")
         self.log(f"  成功处理: {success_count}")
         self.log(f"  失败: {len(results) - success_count}")
         self.log(f"  检测到的圆圈总数: {circles_total}")
+        self.log(f"  擦除长竖线总数: {vlines_total}")
+        self.log(f"  补检成对装订孔总数: {paired_total}")
 
         # 处理完成后：不整批接管预览列表，仅刷新当前预览原件的对应结果
         # (处理后预览始终只展示与当前选中原件对应的输出)
