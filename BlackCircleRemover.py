@@ -9,10 +9,17 @@
 # 规则：每次修改本文件后，必须递增 VERSION(修订号+1，功能大变时递增次版本号)，
 # 并在 CHANGELOG 头部追加一条记录(版本号/日期/修改内容)；窗口标题会显示当前版本号，
 # 便于区分不同打包版本。
-VERSION = "3.5"
+VERSION = "3.6"
 
 CHANGELOG = [
     # 新版本记录追加在此列表头部(最新在前)
+    {
+        "version": "3.6",
+        "date": "2026-12-08",
+        "changes": [
+            "修复去长竖线误擦表格竖线(用户反馈：含表格的扫描件0002/0012/0037处理后表格竖线被抹掉)。根因：检测只用投影峰值+长度判据，表格列分隔线/外框线(深黑、宽2-6px、高>50%H)与扫描线同样命中。新增墨线/表格线排除判据(_is_ink_vertical_line，命中任一即跳过擦除)：①深色占比——线宽内最小灰度<100的行占比>=90%(印刷墨线全段深黑，实测三张表100%；032扫描线浅灰为主仅56-81%)；②横线交叉密度——沿线两侧±70px窗口内横向连续暗段>=50px的采样行数>=8(表格线15-35个，扫描线0-5个)；③端点连横线——线段任一端点行横向连续暗段>=50px(表格线端点连上下边框73-141px，扫描线端点渐隐<=8px)。实测：032三条扫描线仍全部擦除，0002(四条)/0012/0037表格竖线保留率100%，处理耗时无显著增加",
+        ],
+    },
     {
         "version": "3.5",
         "date": "2026-12-07",
@@ -2273,8 +2280,60 @@ class CircleDetectionWorker(QThread):
             runs.append((s, p))
             for y0, y1 in runs:
                 if y1 - y0 >= H * 0.5:
+                    if self._is_ink_vertical_line(gray, thr, rowmin, xs_line, y0, y1):
+                        continue  # 深黑墨线/表格线：跳过擦除
                     lines.append((float(ang), int(cx), int(y0), int(y1), w))
         return lines
+
+    @staticmethod
+    def _is_ink_vertical_line(gray, thr, rowmin, xs_line, y0, y1):
+        """
+        判定候选长竖线是否为深黑墨线/表格线(而非待擦除的浅灰扫描线)。
+
+        判据(032.jpg扫描线+0002/0012/0037表格误伤样本实测标定)：
+          1. 深色占比：线宽内最小灰度<100 的行占比>=90%。印刷墨线/表格线
+             全段深黑(实测三张表100%)；扫描线浅灰为主(032三条56-81%)，
+             只有穿过文字的行才<100；
+          2. 横线交叉密度：沿线两侧±70px窗口内横向连续暗段(>=50px)的采样
+             行数>=8(表格线15-35个，扫描线0-5个)——表格竖线与行分隔横线
+             交叉，扫描线两侧无横向笔画；
+          3. 端点连横线：线段任一端点行横向连续暗段>=50px(表格线端点连
+             上下边框73-141px；扫描线端点渐隐<=8px)。
+        命中任一判据即视为墨线/表格线。误擦表格内容比漏擦浅灰线危害更大，
+        判据按保守方向标定(极深扫描线可能被保留，但不破坏正文)。
+        """
+        H, W = gray.shape
+        seg = rowmin[y0:y1 + 1]
+        if float((seg < 100).mean()) >= 0.9:
+            return True
+        # 判据2：横线交叉密度
+        cross = 0
+        for y in range(y0, y1 + 1, 2):
+            lx = int(xs_line[y])
+            x0, x1 = max(0, lx - 70), min(W, lx + 71)
+            row = gray[y, x0:x1] < thr
+            best = cur = 0
+            for v in row:
+                cur = cur + 1 if v else 0
+                if cur > best:
+                    best = cur
+            if best >= 50:
+                cross += 1
+                if cross >= 8:
+                    return True
+        # 判据3：端点连横线
+        for yy in (y0, y1):
+            lx = int(xs_line[yy])
+            x0, x1 = max(0, lx - 70), min(W, lx + 71)
+            row = gray[yy, x0:x1] < thr
+            best = cur = 0
+            for v in row:
+                cur = cur + 1 if v else 0
+                if cur > best:
+                    best = cur
+            if best >= 50:
+                return True
+        return False
 
     def remove_long_vertical_lines(self, arr, gray):
         """
